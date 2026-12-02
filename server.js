@@ -2,8 +2,24 @@ const express = require('express');
 const cors = require('cors');
 const fs = require('fs');
 const path = require('path');
+const { createClient } = require('@supabase/supabase-js');
 const app = express();
 const PORT = process.env.PORT || 3000;
+
+// Supabase configuration - uses environment variables
+const SUPABASE_URL = process.env.SUPABASE_URL;
+const SUPABASE_ANON_KEY = process.env.SUPABASE_ANON_KEY;
+
+let supabase = null;
+let useSupabase = false;
+
+if (SUPABASE_URL && SUPABASE_ANON_KEY) {
+  supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+  useSupabase = true;
+  console.log('Supabase connected');
+} else {
+  console.log('Supabase not configured, using in-memory storage');
+}
 
 // Enable CORS for all routes
 app.use(cors());
@@ -57,24 +73,127 @@ const DEFAULT_DATA = [
   {"cod": "4264", "nome": "YAGO", "aut": false, "papel": true, "sorteou": true, "msg": true, "presente": false, "tirou": "4235", "grupo": true, "entregou": false, "pegou": false},
   {"cod": "4120", "nome": "YURI", "aut": false, "papel": true, "sorteou": true, "msg": true, "presente": false, "tirou": "4122", "grupo": true, "entregou": false, "pegou": false}
 ];
-let data = DEFAULT_DATA;
+
+// In-memory fallback
+let memoryData = DEFAULT_DATA;
+
+// Supabase helpers
+async function initSupabaseTable() {
+  if (!useSupabase) return;
+
+  try {
+    // Create table if not exists (using raw SQL via rpc or just try to select)
+    const { error } = await supabase
+      .from('amigo_secreto')
+      .select('cod')
+      .limit(1);
+
+    if (error && error.code === '42P01') {
+      // Table doesn't exist, we'll need to create it via Supabase dashboard
+      console.log('Table amigo_secreto does not exist. Please create it in Supabase dashboard.');
+      useSupabase = false;
+    } else if (error) {
+      console.error('Supabase connection error:', error.message);
+      useSupabase = false;
+    }
+  } catch (err) {
+    console.error('Supabase init error:', err.message);
+    useSupabase = false;
+  }
+}
+
+async function loadFromSupabase() {
+  if (!useSupabase) return memoryData;
+
+  try {
+    const { data, error } = await supabase
+      .from('amigo_secreto')
+      .select('*')
+      .order('nome');
+
+    if (error) throw error;
+    if (data && data.length > 0) {
+      memoryData = data.map(row => ({
+        cod: row.cod,
+        nome: row.nome,
+        aut: row.aut,
+        papel: row.papel,
+        sorteou: row.sorteou,
+        msg: row.msg,
+        presente: row.presente,
+        tirou: row.tirou,
+        grupo: row.grupo,
+        entregou: row.entregou,
+        pegou: row.pegou
+      }));
+      console.log(`Loaded ${memoryData.length} records from Supabase`);
+    }
+    return memoryData;
+  } catch (err) {
+    console.error('Error loading from Supabase:', err.message);
+    return memoryData;
+  }
+}
+
+async function saveToSupabase(data) {
+  if (!useSupabase) {
+    memoryData = data;
+    return true;
+  }
+
+  try {
+    // Upsert all records
+    const records = data.map(item => ({
+      cod: item.cod,
+      nome: item.nome,
+      aut: item.aut,
+      papel: item.papel,
+      sorteou: item.sorteou,
+      msg: item.msg,
+      presente: item.presente,
+      tirou: item.tirou,
+      grupo: item.grupo,
+      entregou: item.entregou,
+      pegou: item.pegou
+    }));
+
+    const { error } = await supabase
+      .from('amigo_secreto')
+      .upsert(records, { onConflict: 'cod' });
+
+    if (error) throw error;
+
+    memoryData = data;
+    console.log(`Saved ${data.length} records to Supabase`);
+    return true;
+  } catch (err) {
+    console.error('Error saving to Supabase:', err.message);
+    memoryData = data; // Fallback to memory
+    return false;
+  }
+}
+
+// Initialize Supabase on startup
+loadFromSupabase().then(() => initSupabaseTable());
 
 // API Routes
 
 // Get all data
-app.get('/api/data', (req, res) => {
-  res.json(data);
+app.get('/api/data', async (req, res) => {
+  await loadFromSupabase();
+  res.json(memoryData);
 });
 
 // Save data
-app.post('/api/data', (req, res) => {
-  data = req.body;
-  res.json({ success: true });
+app.post('/api/data', async (req, res) => {
+  const success = await saveToSupabase(req.body);
+  res.json({ success });
 });
 
 // Get a single record by code
-app.get('/api/data/:cod', (req, res) => {
-  const record = data.find(d => d.cod === req.params.cod);
+app.get('/api/data/:cod', async (req, res) => {
+  await loadFromSupabase();
+  const record = memoryData.find(d => d.cod === req.params.cod);
   if (record) {
     res.json(record);
   } else {
@@ -83,10 +202,12 @@ app.get('/api/data/:cod', (req, res) => {
 });
 
 // Update a record
-app.patch('/api/data/:cod', (req, res) => {
-  const index = data.findIndex(d => d.cod === req.params.cod);
+app.patch('/api/data/:cod', async (req, res) => {
+  await loadFromSupabase();
+  const index = memoryData.findIndex(d => d.cod === req.params.cod);
   if (index !== -1) {
-    data[index] = { ...data[index], ...req.body };
+    memoryData[index] = { ...memoryData[index], ...req.body };
+    await saveToSupabase(memoryData);
     res.json({ success: true });
   } else {
     res.status(404).json({ error: 'Record not found' });
@@ -94,10 +215,12 @@ app.patch('/api/data/:cod', (req, res) => {
 });
 
 // Delete a record
-app.delete('/api/data/:cod', (req, res) => {
-  const index = data.findIndex(d => d.cod === req.params.cod);
+app.delete('/api/data/:cod', async (req, res) => {
+  await loadFromSupabase();
+  const index = memoryData.findIndex(d => d.cod === req.params.cod);
   if (index !== -1) {
-    data.splice(index, 1);
+    memoryData.splice(index, 1);
+    await saveToSupabase(memoryData);
     res.json({ success: true });
   } else {
     res.status(404).json({ error: 'Record not found' });
@@ -112,6 +235,11 @@ app.get('/', (req, res) => {
   } else {
     res.status(404).send('HTML file not found');
   }
+});
+
+// Health check endpoint
+app.get('/health', (req, res) => {
+  res.json({ status: 'ok', supabase: useSupabase });
 });
 
 // For local development
