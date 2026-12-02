@@ -184,9 +184,10 @@ app.get('/api/data', async (req, res) => {
   res.json(memoryData);
 });
 
-// Save data
+// Save data - accepts both array and single object
 app.post('/api/data', async (req, res) => {
-  const success = await saveToSupabase(req.body);
+  const data = Array.isArray(req.body) ? req.body : [req.body];
+  const success = await saveToSupabase(data);
   res.json({ success });
 });
 
