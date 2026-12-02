@@ -1,5 +1,7 @@
 const express = require('express');
 const cors = require('cors');
+const fs = require('fs');
+const path = require('path');
 const app = express();
 const PORT = process.env.PORT || 3000;
 
@@ -102,13 +104,23 @@ app.delete('/api/data/:cod', (req, res) => {
   }
 });
 
-// Serve the HTML file
+// Serve the HTML file - works for both local and Vercel
 app.get('/', (req, res) => {
-  res.sendFile('Amigo Secreto – Controle.html', { root: __dirname });
+  const htmlPath = path.join(__dirname, 'Amigo Secreto – Controle.html');
+  if (fs.existsSync(htmlPath)) {
+    res.sendFile(htmlPath);
+  } else {
+    res.status(404).send('HTML file not found');
+  }
 });
 
-// Start server
-app.listen(PORT, () => {
-  console.log(`Servidor rodando em http://localhost:${PORT}`);
-  console.log('Acesse o app no navegador e use a URL: http://localhost:3000');
-});
+// For local development
+if (require.main === module) {
+  app.listen(PORT, () => {
+    console.log(`Servidor rodando em http://localhost:${PORT}`);
+    console.log('Acesse o app no navegador e use a URL: http://localhost:3000');
+  });
+}
+
+// Export for Vercel
+module.exports = app;
